@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Program Pricing Upload</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 24px; color: #222; }
+    h1 { margin: 0 0 8px; }
+    .sub { color: #666; margin-bottom: 16px; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 16px; margin-bottom: 20px; }
+    label { font-weight: 600; }
+    input[type="file"] { margin-top: 8px; }
+    .controls { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+    .controls input[type="text"] { padding: 8px; border: 1px solid #ccc; border-radius: 6px; width: 280px; }
+    .btn { padding: 8px 12px; border: 1px solid #0078D4; background: #0078D4; color: #fff; border-radius: 6px; cursor: pointer; }
+    .btn.secondary { border-color: #666; background: #fff; color: #333; }
+    .btn.whatsapp { border-color: #25D366; background: #25D366; color: #fff; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { border: 1px solid #e5e5e5; padding: 8px 10px; font-size: 14px; }
+    th { background: #f7f7f7; text-align: left; user-select: none; cursor: pointer; position: sticky; top: 0; }
+    tfoot td { font-weight: 600; background: #fafafa; }
+    .msg { margin-top: 10px; color: #d32f2f; }
+    .hidden { display: none; }
+    tr.selected { background: #e6f2ff; }
+    .hint { color: #555; font-size: 12px; margin-top: 6px; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+  <h1>Program Pricing Upload</h1>
+  <div class="sub">Upload an Excel file with columns: Model Name, SPEC, Billing Price, Activation Price, Program Period.</div>
+
+  <div class="card">
+    <label for="fileInput">Select Excel file (.xlsx or .xls)</label><br />
+    <input id="fileInput" type="file" accept=".xlsx,.xls" />
+    <div id="message" class="msg hidden"></div>
+
+    <div class="controls">
+      <input id="searchBox" type="text" placeholder="Search in Model Name / SPEC / Program Period..." />
+      <button id="downloadBtn" class="btn secondary" disabled>Download visible as CSV</button>
+      <button id="clearBtn" class="btn secondary" disabled>Clear table</button>
+    </div>
+
+    <div class="controls">
+      <input id="modelSearchBox" type="text" placeholder="Search by Model Name..." />
+      <button id="modelSearchBtn" class="btn">Search Model</button>
+      <button id="modelClearBtn" class="btn secondary">Clear Model Search</button>
+      <span class="hint">Tip: Click a row to select it for WhatsApp sharing.</span>
+    </div>
+
+    <div class="controls">
+      <button id="whatsappSelectedBtn" class="btn whatsapp" disabled>Share selected via WhatsApp</button>
+      <button id="whatsappVisibleBtn" class="btn whatsapp" disabled>Share visible via WhatsApp</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <table id="dataTable">
+      <thead>
+        <tr>
+          <th data-key="Model Name">Model Name</th>
+          <th data-key="SPEC">SPEC</th>
+          <th data-key="Billing Price">Billing Price</th>
+          <th data-key="Activation Price">Activation Price</th>
+          <th data-key="Program Period">Program Period</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+      <tfoot>
+        <tr>
+          <td colspan="2">Totals (visible rows)</td>
+          <td id="billingTotal">—</td>
+          <td id="activationTotal">—</td>
+          <td></td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+
+<script>
+  const REQUIRED_HEADERS = [
+    "Model Name",
+    "SPEC",
+    "Billing Price",
+    "Activation Price",
+    "Program Period"
+  ];
+
+  let rawRows = [];
+  let visibleRows = [];
+  let sortState = { key: null, asc: true };
+  let selectedIndex = null;
+
+  const fileInput    = document.getElementById('fileInput');
+  const message      = document.getElementById('message');
+
+  const searchBox    = document.getElementById('searchBox');
+  const downloadBtn  = document.getElementById('downloadBtn');
+  const clearBtn     = document.getElementById('clearBtn');
+
+  const modelSearchBox = document.getElementById('modelSearchBox');
+  const modelSearchBtn = document.getElementById('modelSearchBtn');
+  const modelClearBtn  = document.getElementById('modelClearBtn');
+
+  const whatsappSelectedBtn = document.getElementById('whatsappSelectedBtn');
+  const whatsappVisibleBtn  = document.getElementById('whatsappVisibleBtn');
+
+  const tbody        = document.querySelector('#dataTable tbody');
+  const billingTotal = document.getElementById('billingTotal');
+  const activationTotal = document.getElementById('activationTotal');
+  const theadCells   = Array.from(document.querySelectorAll('#dataTable thead th'));
+
+  function showMessage(text, isError = true) {
+    message.textContent = text;
+    message.classList.toggle('hidden', !text);
+    message.style.color = isError ? '#d32f2f' : '#2e7d32';
+  }
+
+  function parseNumber(x) {
+    if (x === null || x === undefined) return null;
+    if (typeof x === 'number') return x;
+    const cleaned = String(x).replace(/[^0-9.\-]/g, '');
+    const num = Number(cleaned);
+    return isFinite(num) ? num : null;
+  }
+
+  function formatMoney(n) {
+    const num = parseNumber(n);
+    if (num === null) return '';
+    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(num);
+  }
+
+  function validateHeaders(headers) {
+    const normalized = headers.map(h => String(h).trim());
+    const missing = REQUIRED_HEADERS.filter(req => !normalized.includes(req));
+    return { valid: missing.length === 0, missing };
+  }
+
+  function renderTable(rows) {
+    tbody.innerHTML = '';
+    rows.forEach((r, i) => {
+      const tr = document.createElement('tr');
+      if (i === selectedIndex) tr.classList.add('selected');
+      const cells = [
+        r["Model Name"] ?? "",
+        r["SPEC"] ?? "",
+        (r["Billing Price"] ?? "") === "" ? "" : formatMoney(r["Billing Price"]),
+        (r["Activation Price"] ?? "") === "" ? "" : formatMoney(r["Activation Price"]),
+        r["Program Period"] ?? ""
+      ];
+      for (const c of cells) {
+        const td = document.createElement('td');
+        td.textContent = c;
+        tr.appendChild(td);
+      }
+      tr.addEventListener('click', () => {
+        if (selectedIndex === i) {
+          selectedIndex = null;
+        } else {
+          selectedIndex = i;
+        }
+        renderTable(visibleRows);
+        updateButtons();
+      });
+      tbody.appendChild(tr);
+    });
+
+    const billSum = rows.reduce((acc, r) => acc + (parseNumber(r["Billing Price"]) || 0), 0);
+    const actSum  = rows.reduce((acc, r) => acc + (parseNumber(r["Activation Price"]) || 0), 0);
+    billingTotal.textContent = rows.length ? formatMoney(billSum) : '—';
+    activationTotal.textContent = rows.length ? formatMoney(actSum) : '—';
+
+    updateButtons();
+  }
+
+  function updateButtons() {
+    const hasData = visibleRows.length > 0;
+    downloadBtn.disabled = !hasData;
+    clearBtn.disabled = !hasData;
+    whatsappVisibleBtn.disabled = !hasData;
+    whatsappSelectedBtn.disabled = (selectedIndex === null);
+  }
+
+  function applySearch() {
+    const q = searchBox.value.trim().toLowerCase();
+    visibleRows = rawRows.filter(r => {
+      const cols = [
+        String(r["Model Name"] ?? '').toLowerCase(),
+        String(r["SPEC"] ?? '').toLowerCase(),
+        String(r["Program Period"] ?? '').toLowerCase()
+      ];
+      return !q || cols.some(c => c.includes(q));
+    });
+    selectedIndex = null;
+    applySort();
+    renderTable(visibleRows);
+  }
+
+  function applyModelSearch() {
+    const q = modelSearchBox.value.trim().toLowerCase();
+    visibleRows = rawRows.filter(r =>
+      String(r["Model Name"] ?? '').toLowerCase().includes(q)
+    );
+    selectedIndex = null;
+    applySort();
+    renderTable(visibleRows);
+  }
+
+  function clearModelSearch() {
+    modelSearchBox.value = '';
+    applySearch();
+  }
+
+  function applySort() {
+    const { key, asc } = sortState;
+    if (!key) return;
+    visibleRows.sort((a, b) => {
+      const av = a[key];
+      const bv = b[key];
+      if (key === "Billing Price" || key === "Activation Price") {
+        const an = parseNumber(av) ?? -Infinity;
+        const bn = parseNumber(bv) ?? -Infinity;
+        return asc ? (an - bn) : (bn - an);
+      }
+      const at = String(av ?? '').toLowerCase();
+      const bt = String(bv ?? '').toLowerCase();
+      if (at < bt) return asc ? -1 : 1;
+      if (at > bt) return asc ? 1 : -1;
+      return 0;
+    });
+  }
+
+  theadCells.forEach(th => {
+    th.addEventListener('click', () => {
+      const key = th.dataset.key;
+      if (sortState.key === key) {
+        sortState.asc = !sortState.asc;
+      } else {
+        sortState.key = key;
+        sortState.asc = true;
+      }
+      applySort();
+      renderTable(visibleRows);
+    });
+  });
+
+  searchBox.addEventListener('input', applySearch);
+
+  modelSearchBtn.addEventListener('click', applyModelSearch);
+  modelClearBtn.addEventListener('click', clearModelSearch);
+  modelSearchBox.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') applyModelSearch();
+  });
+
+  downloadBtn.addEventListener('click', () => {
+    const headers = REQUIRED_HEADERS;
+    const lines = [headers.join(',')];
+    for (const r of visibleRows) {
+      const row = headers.map(h => {
+        let val = r[h];
+        if (h === "Billing Price" || h === "Activation Price") {
+          const num = parseNumber(val);
+          val = (num ?? '').toString();
+        } else {
+          val = String(val ?? '');
+        }
+        if (/[",\n]/.test(val)) {
+          val = '"' + val.replace(/"/g, '""') + '"';
+        }
+        return val;
+      }).join(',');
+      lines.push(row);
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'visible_rows.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  clearBtn.addEventListener('click', () => {
+    rawRows = [];
+    visibleRows = [];
+    searchBox.value = '';
+    modelSearchBox.value = '';
+    sortState = { key: null, asc: true };
+    selectedIndex = null;
+    renderTable([]);
+    showMessage('');
+  });
+
+  function rowToText(r) {
+    const b = parseNumber(r["Billing Price"]);
+    const a = parseNumber(r["Activation Price"]);
+    const billing = (b !== null) ? `₹${b}` : '-';
+    const activation = (a !== null) ? `₹${a}` : '-';
+    return [
+      `Model: ${r["Model Name"] ?? "-"}`,
+      `SPEC: ${r["SPEC"] ?? "-"}`,
+      `Billing: ${billing}`,
+      `Activation: ${activation}`,
+      `Period: ${r["Program Period"] ?? "-"}`
+    ].join(' | ');
+  }
+
+  function visibleRowsToText() {
+    const header = `Program Pricing (${visibleRows.length} items)`;
+    const lines = visibleRows.map(rowToText);
+    return [header, ...lines].join('\n');
+  }
+
+  function openWhatsAppWithText(text) {
+    const encoded = encodeURIComponent(text);
+    const url = `https://wa.me/?text=${encoded}`;
+    window.open(url, '_blank');
+  }
+
+  whatsappSelectedBtn.addEventListener('click', () => {
+    if (selectedIndex === null) return;
+    const r = visibleRows[selectedIndex];
+    openWhatsAppWithText(rowToText(r));
+  });
+
+  whatsappVisibleBtn.addEventListener('click', () => {
+    if (!visibleRows.length) return;
+    openWhatsAppWithText(visibleRowsToText());
+  });
+
+  fileInput.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    showMessage('');
+    const reader = new FileReader();
+    reader.onload = function(evt) {
+      try {
+        const data = new Uint8Array(evt.target.result);
+        const workbook = XLSX.read(data, { type: 'array' });
+        const firstSheet = workbook.SheetNames[0];
+        const sheet = workbook.Sheets[firstSheet];
+
+        const json = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+        if (!json.length) {
+          showMessage('The sheet appears to be empty.');
+          renderTable([]);
+          return;
+        }
+
+        const headers = Object.keys(json[0]);
+        const { valid, missing } = validateHeaders(headers);
+        if (!valid) {
+          showMessage(`Missing required columns: ${missing.join(', ')}`);
+          renderTable([]);
+          return;
+        }
+
+        rawRows = json.map(r => ({
+          "Model Name": r["Model Name"],
+          "SPEC": r["SPEC"],
+          "Billing Price": parseNumber(r["Billing Price"]),
+          "Activation Price": parseNumber(r["Activation Price"]),
+          "Program Period": r["Program Period"]
+        }));
+
+        visibleRows = rawRows.slice();
+        sortState = { key: null, asc: true };
+        selectedIndex = null;
+        renderTable(visibleRows);
+        showMessage(`Loaded ${rawRows.length} rows from "${file.name}"`, false);
+      } catch (err) {
+        console.error(err);
+        showMessage('Failed to read the Excel file. Please check the format and try again.');
+        renderTable([]);
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+</script>
+</body>
+</html>
