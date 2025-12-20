@@ -23,6 +23,7 @@
     tr.selected { background:#e6f2ff; }
     .msg { margin-top:6px; font-size:13px; }
     .totals { font-weight:600; padding:8px 0; }
+    .error { background:#fee; color:#b00020; padding:8px; border:1px solid #f99; border-radius:6px; margin-top:8px; display:none; }
   </style>
 </head>
 <body>
@@ -45,6 +46,7 @@
         <button id="whatsappVisibleBtn" class="whatsapp" disabled>Share visible</button>
       </div>
       <div id="message" class="msg"></div>
+      <div id="errorBox" class="error"></div>
     </div>
 
     <div class="card">
@@ -83,6 +85,7 @@
   let selectedIndex = null;
 
   const message      = document.getElementById('message');
+  const errorBox     = document.getElementById('errorBox');
   const searchBox    = document.getElementById('searchBox');
   const modelSearchBox = document.getElementById('modelSearchBox');
   const modelSearchBtn = document.getElementById('modelSearchBtn');
@@ -97,8 +100,9 @@
 
   function showMessage(text, isError = false) {
     message.textContent = text || '';
-    message.style.color = isError ? '#d32f2f' : '#2e7d32';
+    message.style.color = isError ? '#b00020' : '#2e7d32';
   }
+  function showError(text){ errorBox.textContent = text || ''; errorBox.style.display = text ? 'block' : 'none'; }
   function parseNumber(x){ if (x===null||x===undefined) return null; if(typeof x==='number') return x; const cleaned=String(x).replace(/[^0-9.\-]/g,''); const num=Number(cleaned); return isFinite(num)?num:null; }
   function formatMoney(n){ const num=parseNumber(n); if(num===null) return ''; return new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(num); }
   function normalizeKey(k){ return String(k).toLowerCase().replace(/[^a-z0-9]/g,''); }
@@ -204,14 +208,15 @@
 
   async function loadFromOpenSheet(){
     try{
+      showError('');
       const res=await fetch(OPENSHEET_URL);
       if(!res.ok) throw new Error('Failed to fetch OpenSheet JSON');
       const data=await res.json();
-      if(!Array.isArray(data)||!data.length){ showMessage('OpenSheet JSON appears empty.', true); renderTable([]); return; }
+      if(!Array.isArray(data)||!data.length){ showError('OpenSheet JSON appears empty. Check sheet sharing and tab name.'); renderTable([]); return; }
       rawRows=data.map(coerceRowToRequired);
       visibleRows=rawRows.slice(); sortState={key:null,asc:true}; selectedIndex=null;
-      renderTable(visibleRows); showMessage(`Loaded ${rawRows.length} rows.`, false);
-    }catch(err){ console.error(err); showMessage('Error loading from OpenSheet. Ensure sharing is "Anyone with link can view".', true); renderTable([]); }
+      renderTable(visibleRows); showMessage(`Loaded ${rawRows.length} rows.`);
+    }catch(err){ console.error(err); showError('Error loading data. Ensure Google Sheet is set to "Anyone with link can view" and OPENSHEET is reachable.'); renderTable([]); }
   }
 
   // Auto refresh every 60 seconds
