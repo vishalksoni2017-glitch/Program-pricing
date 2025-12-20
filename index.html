@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>Program Pricing</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#0078D4" />
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; background:#fff; }
+    header { background:#0078D4; color:#fff; padding:12px 16px; }
+    h1 { font-size: 18px; margin: 0; }
+    .container { padding: 12px; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+    .row { display:flex; gap:8px; align-items:center; }
+    input[type="text"]{ flex:1; padding:10px; border:1px solid #ccc; border-radius:8px; font-size:14px; }
+    button { padding:10px 12px; border-radius:8px; border:1px solid #0078D4; background:#0078D4; color:#fff; font-size:14px; }
+    button.secondary { border-color:#666; background:#fff; color:#333; }
+    button.whatsapp { border-color:#25D366; background:#25D366; }
+    table { width:100%; border-collapse: collapse; }
+    th, td { border-bottom: 1px solid #eee; padding:8px; font-size:14px; }
+    th { position: sticky; top:0; background:#f7f7f7; z-index:1; }
+    tr.selected { background:#e6f2ff; }
+    .msg { margin-top:6px; font-size:13px; }
+    .totals { font-weight:600; padding:8px 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Program Pricing</h1>
+  </header>
+  <div class="container">
+    <div class="card">
+      <div class="row" style="margin-bottom:8px;">
+        <input id="searchBox" type="text" placeholder="Search in Model / SPEC / Period" />
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <input id="modelSearchBox" type="text" placeholder="Search by Model Name" />
+        <button id="modelSearchBtn">Search</button>
+        <button id="modelClearBtn" class="secondary">Clear</button>
+      </div>
+      <div class="row">
+        <button id="downloadBtn" class="secondary" disabled>Download CSV</button>
+        <button id="whatsappSelectedBtn" class="whatsapp" disabled>Share selected</button>
+        <button id="whatsappVisibleBtn" class="whatsapp" disabled>Share visible</button>
+      </div>
+      <div id="message" class="msg"></div>
+    </div>
+
+    <div class="card">
+      <div class="totals">Totals (visible): <span id="billingTotal">—</span> | <span id="activationTotal">—</span></div>
+      <div style="overflow:auto; max-height:70vh;">
+      <table id="dataTable">
+        <thead>
+          <tr>
+            <th data-key="Model Name">Model Name</th>
+            <th data-key="SPEC">SPEC</th>
+            <th data-key="Billing Price">Billing</th>
+            <th data-key="Activation Price">Activation</th>
+            <th data-key="Program Period">Period</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const OPENSHEET_URL = "https://opensheet.elk.sh/1sHgPRmhq0cOrReC0fHvgjoZZ2tq_rr1ZJk2pGAm3QEo/Sheet1";
+  const REQUIRED_HEADERS = ["Model Name","SPEC","Billing Price","Activation Price","Program Period"];
+  const HEADER_ALIASES = {
+    "Model Name": ["Model Name","Model","ModelName","Model_Name"],
+    "SPEC": ["SPEC","Specification","Specs"],
+    "Billing Price": ["Billing Price","Billing","Bill Price","BillingPrice","BillPrice","Billing_Price"],
+    "Activation Price": ["Activation Price","Activation","Act Price","ActivationPrice","ActPrice","Activation_Price"],
+    "Program Period": ["Program Period","Period","Program","ProgramPeriod","Program_Period"]
+  };
+
+  let rawRows = [];
+  let visibleRows = [];
+  let sortState = { key: null, asc: true };
+  let selectedIndex = null;
+
+  const message      = document.getElementById('message');
+  const searchBox    = document.getElementById('searchBox');
+  const modelSearchBox = document.getElementById('modelSearchBox');
+  const modelSearchBtn = document.getElementById('modelSearchBtn');
+  const modelClearBtn  = document.getElementById('modelClearBtn');
+  const downloadBtn  = document.getElementById('downloadBtn');
+  const whatsappSelectedBtn = document.getElementById('whatsappSelectedBtn');
+  const whatsappVisibleBtn  = document.getElementById('whatsappVisibleBtn');
+  const tbody        = document.querySelector('#dataTable tbody');
+  const billingTotal = document.getElementById('billingTotal');
+  const activationTotal = document.getElementById('activationTotal');
+  const theadCells   = Array.from(document.querySelectorAll('#dataTable thead th'));
+
+  function showMessage(text, isError = false) {
+    message.textContent = text || '';
+    message.style.color = isError ? '#d32f2f' : '#2e7d32';
+  }
+  function parseNumber(x){ if (x===null||x===undefined) return null; if(typeof x==='number') return x; const cleaned=String(x).replace(/[^0-9.\-]/g,''); const num=Number(cleaned); return isFinite(num)?num:null; }
+  function formatMoney(n){ const num=parseNumber(n); if(num===null) return ''; return new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(num); }
+  function normalizeKey(k){ return String(k).toLowerCase().replace(/[^a-z0-9]/g,''); }
+
+  function coerceRowToRequired(r){
+    const out={};
+    for(const req of REQUIRED_HEADERS){
+      const aliases=HEADER_ALIASES[req]||[req];
+      let found='';
+      for(const k of Object.keys(r)){
+        for(const alias of aliases){ if(normalizeKey(k)===normalizeKey(alias)){ found=r[k]; break; } }
+        if(found!=='') break;
+      }
+      if(req==='Billing Price'||req==='Activation Price'){ out[req]=parseNumber(found); } else { out[req]=found; }
+    }
+    return out;
+  }
+
+  function renderTable(rows){
+    tbody.innerHTML='';
+    rows.forEach((r,i)=>{
+      const tr=document.createElement('tr'); if(i===selectedIndex) tr.classList.add('selected');
+      const cells=[ r["Model Name"]??"", r["SPEC"]??"", r["Billing Price"]==null?"":formatMoney(r["Billing Price"]), r["Activation Price"]==null?"":formatMoney(r["Activation Price"]), r["Program Period"]??"" ];
+      for(const c of cells){ const td=document.createElement('td'); td.textContent=c; tr.appendChild(td); }
+      tr.addEventListener('click',()=>{ selectedIndex=(selectedIndex===i)?null:i; renderTable(visibleRows); updateButtons(); });
+      tbody.appendChild(tr);
+    });
+    const billSum = rows.reduce((acc,r)=>acc+(parseNumber(r["Billing Price"])||0),0);
+    const actSum  = rows.reduce((acc,r)=>acc+(parseNumber(r["Activation Price"])||0),0);
+    billingTotal.textContent = rows.length? formatMoney(billSum):'—';
+    activationTotal.textContent = rows.length? formatMoney(actSum):'—';
+    updateButtons();
+  }
+
+  function updateButtons(){
+    const hasData = visibleRows.length>0;
+    downloadBtn.disabled = !hasData;
+    whatsappVisibleBtn.disabled = !hasData;
+    whatsappSelectedBtn.disabled = (selectedIndex===null);
+  }
+
+  function applySearch(){
+    const q=searchBox.value.trim().toLowerCase();
+    visibleRows = rawRows.filter(r=>{
+      const cols=[ String(r["Model Name"]??'').toLowerCase(), String(r["SPEC"]??'').toLowerCase(), String(r["Program Period"]??'').toLowerCase() ];
+      return !q || cols.some(c=>c.includes(q));
+    });
+    selectedIndex=null; applySort(); renderTable(visibleRows);
+  }
+  function applyModelSearch(){
+    const q=modelSearchBox.value.trim().toLowerCase();
+    visibleRows = rawRows.filter(r=> String(r["Model Name"]??'').toLowerCase().includes(q));
+    selectedIndex=null; applySort(); renderTable(visibleRows);
+  }
+  function clearModelSearch(){ modelSearchBox.value=''; applySearch(); }
+  function applySort(){
+    const {key,asc}=sortState; if(!key) return;
+    visibleRows.sort((a,b)=>{
+      const av=a[key], bv=b[key];
+      if(key==='Billing Price'||key==='Activation Price'){
+        const an=parseNumber(av)??-Infinity; const bn=parseNumber(bv)??-Infinity; return asc?(an-bn):(bn-an);
+      }
+      const at=String(av??'').toLowerCase(); const bt=String(bv??'').toLowerCase();
+      if(at<bt) return asc?-1:1; if(at>bt) return asc?1:-1; return 0;
+    });
+  }
+
+  theadCells.forEach(th=>{
+    th.addEventListener('click',()=>{ const key=th.dataset.key; if(sortState.key===key){ sortState.asc=!sortState.asc; } else { sortState.key=key; sortState.asc=true; } applySort(); renderTable(visibleRows); });
+  });
+
+  searchBox.addEventListener('input', applySearch);
+  modelSearchBtn.addEventListener('click', applyModelSearch);
+  modelClearBtn.addEventListener('click', clearModelSearch);
+  modelSearchBox.addEventListener('keydown', (e)=>{ if(e.key==='Enter') applyModelSearch(); });
+
+  downloadBtn.addEventListener('click',()=>{
+    const headers=REQUIRED_HEADERS; const lines=[headers.join(',')];
+    for(const r of visibleRows){
+      const row=headers.map(h=>{
+        let val=r[h];
+        if(h==='Billing Price'||h==='Activation Price'){ const num=parseNumber(val); val=(num??'').toString(); }
+        else { val=String(val??''); }
+        if(/[",\n]/.test(val)){ val='"'+val.replace(/"/g,'""')+'"'; }
+        return val;
+      }).join(',');
+      lines.push(row);
+    }
+    const blob=new Blob([lines.join('\n')],{type:'text/csv;charset=utf-8;'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a'); a.href=url; a.download='visible_rows.csv'; a.click(); URL.revokeObjectURL(url);
+  });
+
+  function rowToText(r){
+    const b=parseNumber(r['Billing Price']); const a=parseNumber(r['Activation Price']);
+    const billing=(b!==null)?`₹${b}`:'-'; const activation=(a!==null)?`₹${a}`:'-';
+    return [ `Model: ${r['Model Name']??'-'}`, `SPEC: ${r['SPEC']??'-'}`, `Billing: ${billing}`, `Activation: ${activation}`, `Period: ${r['Program Period']??'-'}` ].join('\n\n');
+  }
+  function visibleRowsToText(){ return visibleRows.map(rowToText).join('\n\n\n\n'); }
+  function openWhatsAppWithText(text){ const encoded=encodeURIComponent(text); const url=`https://wa.me/?text=${encoded}`; window.open(url,'_blank'); }
+  whatsappSelectedBtn.addEventListener('click',()=>{ if(selectedIndex===null) return; openWhatsAppWithText(rowToText(visibleRows[selectedIndex])); });
+  whatsappVisibleBtn.addEventListener('click',()=>{ if(!visibleRows.length) return; openWhatsAppWithText(visibleRowsToText()); });
+
+  async function loadFromOpenSheet(){
+    try{
+      const res=await fetch(OPENSHEET_URL);
+      if(!res.ok) throw new Error('Failed to fetch OpenSheet JSON');
+      const data=await res.json();
+      if(!Array.isArray(data)||!data.length){ showMessage('OpenSheet JSON appears empty.', true); renderTable([]); return; }
+      rawRows=data.map(coerceRowToRequired);
+      visibleRows=rawRows.slice(); sortState={key:null,asc:true}; selectedIndex=null;
+      renderTable(visibleRows); showMessage(`Loaded ${rawRows.length} rows.`, false);
+    }catch(err){ console.error(err); showMessage('Error loading from OpenSheet. Ensure sharing is "Anyone with link can view".', true); renderTable([]); }
+  }
+
+  // Auto refresh every 60 seconds
+  let refreshTimer;
+  function startAutoRefresh(){ if(refreshTimer) clearInterval(refreshTimer); refreshTimer=setInterval(loadFromOpenSheet, 60000); }
+  window.addEventListener('DOMContentLoaded', ()=>{ loadFromOpenSheet(); startAutoRefresh(); });
+</script>
+</body>
+</html>
